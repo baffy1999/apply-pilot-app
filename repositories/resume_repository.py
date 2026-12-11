@@ -9,11 +9,13 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from models import (
     Certification,
     Education,
     Experience,
+    OutboxEvent,
     Project,
     Resume,
     ResumeStatus,
@@ -41,6 +43,14 @@ class ResumeDeletionTarget:
     file_url: Optional[str]
 
 
+@dataclass(frozen=True)
+class ResumeEvidence:
+    source_id: str
+    resume_id: UUID
+    section: str
+    fields: dict[str, str]
+
+
 class ResumeRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -51,41 +61,103 @@ class ResumeRepository:
         )
         return resume_id is not None
 
+    async def list_active_resume_ids(self) -> list[UUID]:
+        result = await self.session.scalars(
+            select(Resume.id).where(Resume.status == ResumeStatus.ACTIVE)
+        )
+        return list(result.all())
+
+    async def load_profile_evidence(self, resume_ids: list[UUID]) -> list[ResumeEvidence]:
+        """Read evidence from selected active resumes without merging their facts."""
+        selected_ids = list(dict.fromkeys(resume_ids))
+        if not selected_ids:
+            return []
+
+        result = await self.session.scalars(
+            select(Resume)
+            .where(Resume.id.in_(selected_ids), Resume.status == ResumeStatus.ACTIVE)
+            .options(
+                selectinload(Resume.user_info),
+                selectinload(Resume.experiences),
+                selectinload(Resume.projects),
+                selectinload(Resume.education),
+                selectinload(Resume.certifications),
+                selectinload(Resume.skills),
+            )
+        )
+        resumes = {resume.id: resume for resume in result.all()}
+        if len(resumes) != len(selected_ids):
+            raise ResumeNotFoundError("One or more selected resumes are missing or inactive.")
+
+        evidence = []
+        for resume_id in selected_ids:
+            resume = resumes[resume_id]
+            sections = (
+                (
+                    "personal_info",
+                    [resume.user_info] if resume.user_info else [],
+                    ("name", "email", "phone", "address"),
+                ),
+                (
+                    "experience",
+                    resume.experiences,
+                    ("company", "title", "location", "start_date", "end_date", "description"),
+                ),
+                ("project", resume.projects, ("name", "description")),
+                (
+                    "education",
+                    resume.education,
+                    ("institution", "degree", "field_of_study", "start_date", "end_date"),
+                ),
+                ("certification", resume.certifications, ("name", "issuer", "date")),
+                ("skill", resume.skills, ("name",)),
+            )
+            for section, rows, field_names in sections:
+                for row in sorted(rows, key=lambda row: row.id):
+                    fields = {
+                        name: value
+                        for name in field_names
+                        if (value := getattr(row, name)) is not None and value.strip()
+                    }
+                    if fields:
+                        evidence.append(
+                            ResumeEvidence(
+                                source_id=f"{resume_id}:{section}:{row.id}",
+                                resume_id=resume_id,
+                                section=section,
+                                fields=fields,
+                            )
+                        )
+        return evidence
+
     async def claim_for_deletion(self, resume_id: UUID) -> ResumeDeletionTarget:
         try:
-            result = await self.session.execute(
-                update(Resume)
-                .where(
-                    Resume.id == resume_id,
-                    Resume.status.in_(
-                        [
-                            ResumeStatus.ACTIVE,
-                            ResumeStatus.DELETE_FAILED,
-                        ]
-                    ),
-                )
-                .values(
-                    status=ResumeStatus.DELETING,
-                    deletion_attempts=Resume.deletion_attempts + 1,
-                    last_deletion_attempt_at=datetime.now(timezone.utc),
-                )
-                .returning(Resume.id, Resume.file_url)
+            resume = await self.session.scalar(
+                select(Resume)
+                .where(Resume.id == resume_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
-            row = result.one_or_none()
-
-            if row is None:
-                current_status = await self.session.scalar(
-                    select(Resume.status).where(Resume.id == resume_id)
-                )
-                if current_status == ResumeStatus.DELETING:
-                    raise ResumeDeletionInProgressError
+            if resume is None:
                 raise ResumeNotFoundError
+            if resume.status == ResumeStatus.DELETING:
+                raise ResumeDeletionInProgressError
 
+            was_active = resume.status == ResumeStatus.ACTIVE
+            resume.status = ResumeStatus.DELETING
+            resume.deletion_attempts += 1
+            resume.last_deletion_attempt_at = datetime.now(timezone.utc)
+
+            if was_active:
+                self.session.add(
+                    OutboxEvent(
+                        resume_id=resume_id, event_type="RESUME_DELETION_REQUESTED"
+                    )
+                )
+
+            target = ResumeDeletionTarget(resume_id=resume.id, file_url=resume.file_url)
             await self.session.commit()
-            return ResumeDeletionTarget(
-                resume_id=row.id,
-                file_url=row.file_url,
-            )
+            return target
         except Exception:
             await self.session.rollback()
             raise
@@ -158,6 +230,9 @@ class ResumeRepository:
                 resume.skills = await self._get_or_create_skills(extraction.skills)
 
             self.session.add(resume)
+            self.session.add(
+                OutboxEvent(resume_id=resume_id, event_type="RESUME_CREATED")
+            )
             await self.session.commit()
         except IntegrityError as error:
             await self.session.rollback()

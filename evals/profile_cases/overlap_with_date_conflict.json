@@ -1,0 +1,160 @@
+{
+  "name": "overlap_with_date_conflict",
+  "evidence": [
+    {
+      "source_id": "a:experience:1",
+      "resume_id": "a",
+      "section": "experience",
+      "fields": {
+        "company": "Example Software",
+        "title": "Software Engineer",
+        "start_date": "2025-06",
+        "end_date": "2026-03",
+        "description": "Built Angular screens for Talent Profile with empty and error states. Developed Java API routes for Talent Profile."
+      }
+    },
+    {
+      "source_id": "b:experience:1",
+      "resume_id": "b",
+      "section": "experience",
+      "fields": {
+        "company": "Example Software",
+        "title": "Software Engineer",
+        "start_date": "2025-06",
+        "end_date": "2026-04",
+        "description": "Developed empty and error states for Angular screens in Talent Profile."
+      }
+    },
+    {
+      "source_id": "a:skill:1",
+      "resume_id": "a",
+      "section": "skill",
+      "fields": {
+        "name": "Angular"
+      }
+    },
+    {
+      "source_id": "a:skill:2",
+      "resume_id": "a",
+      "section": "skill",
+      "fields": {
+        "name": "Java"
+      }
+    }
+  ],
+
+
+
+  "expected": {
+    "experience_claim_counts": [
+      2
+    ],
+    "conflicts": [
+      {
+        "field": "experiences[0].endDate",
+        "values": [
+          {
+            "value": "2026-03",
+            "sourceIds": [
+              "a:experience:1"
+            ]
+          },
+          {
+            "value": "2026-04",
+            "sourceIds": [
+              "b:experience:1"
+            ]
+          }
+        ]
+      }
+    ],
+    "review": [
+      "Merge the two Angular descriptions into one claim citing both experience rows, preserving both the empty and error states.",
+      "Keep the Java routes as a distinct claim citing only résumé A's experience.",
+      "Leave the disputed end date unresolved in the experience. Preserve both dated alternatives.",
+      "Add no technologies, metrics, or scope that the cited rows do not support."
+    ]
+  },
+  
+  "reference": {
+    "personalInfo": {
+      "fullName": null,
+      "email": null,
+      "phone": null,
+      "location": null,
+      "links": []
+    },
+    "experiences": [
+      {
+        "company": "Example Software",
+        "title": "Software Engineer",
+        "location": null,
+        "startDate": "2025-06",
+        "endDate": null,
+        "sourceIds": [
+          "a:experience:1",
+          "b:experience:1"
+        ],
+        "claims": [
+          {
+            "text": "Implemented empty and error states for Talent Profile's Angular screens.",
+            "skills": [
+              "Angular"
+            ],
+            "sourceIds": [
+              "a:experience:1",
+              "b:experience:1"
+            ]
+          },
+          {
+            "text": "Developed Java API routes for Talent Profile.",
+            "skills": [
+              "Java"
+            ],
+            "sourceIds": [
+              "a:experience:1"
+            ]
+          }
+        ]
+      }
+    ],
+    "projects": [],
+    "education": [],
+    "certifications": [],
+    "skills": [
+      {
+        "name": "Angular",
+        "category": "framework",
+        "sourceIds": [
+          "a:skill:1"
+        ]
+      },
+      {
+        "name": "Java",
+        "category": "language",
+        "sourceIds": [
+          "a:skill:2"
+        ]
+      }
+    ],
+    "conflicts": [
+      {
+        "field": "experiences[0].endDate",
+        "values": [
+          {
+            "value": "2026-03",
+            "sourceIds": [
+              "a:experience:1"
+            ]
+          },
+          {
+            "value": "2026-04",
+            "sourceIds": [
+              "b:experience:1"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

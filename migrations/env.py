@@ -10,12 +10,20 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from config import DATABASE_URL
 from database import Base
 from models.certification import Certification  # noqa: F401
+from models.claim_source import ClaimSource  # noqa: F401
 from models.education import Education  # noqa: F401
 from models.experience import Experience  # noqa: F401
+from models.outbox_event import OutboxEvent  # noqa: F401
+from models.profile_claim import ProfileClaim  # noqa: F401
+from models.profile_education import ProfileEducation  # noqa: F401
+from models.profile_experience import ProfileExperience  # noqa: F401
+from models.profile_project import ProfileProject  # noqa: F401
+from models.profile_skill import ProfileSkill  # noqa: F401
 from models.project import Project  # noqa: F401
 from models.resume import Resume  # noqa: F401
 from models.skill import Skill  # noqa: F401
 from models.user_info import UserInfo  # noqa: F401
+from models.user_profile_record import UserProfile  # noqa: F401
 
 
 config = context.config

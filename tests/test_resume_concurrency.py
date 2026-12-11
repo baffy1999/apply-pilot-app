@@ -4,8 +4,8 @@ import threading
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
-from typing import AsyncIterator
-from uuid import uuid4
+from typing import AsyncIterator, Optional
+from uuid import UUID, uuid4
 
 import pytest
 from pypdf import PdfWriter
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from config import DATABASE_URL
-from models import Resume, ResumeStatus
+from models import OutboxEvent, Resume, ResumeStatus
 from models.resume_extraction import ResumeContentExtraction, ResumeExtraction
 from repositories.resume_repository import (
     DuplicateResumeError,
@@ -142,8 +142,14 @@ async def insert_resume(
 async def remove_test_resume(
     session_factory: async_sessionmaker[AsyncSession],
     content_hash: str,
+    *,
+    resume_id: Optional[UUID] = None,
 ) -> None:
     async with session_factory() as session:
+        if resume_id is not None:
+            await session.execute(
+                delete(OutboxEvent).where(OutboxEvent.resume_id == resume_id)
+            )
         await session.execute(
             delete(Resume).where(Resume.content_hash == content_hash)
         )
@@ -261,11 +267,15 @@ def test_first_deletion_claim_wins_while_second_request_is_rejected(
 
                 async with session_factory() as verification_session:
                     stored_resume = await verification_session.get(Resume, resume_id)
+                    event_types = await verification_session.scalars(
+                        select(OutboxEvent.event_type).where(OutboxEvent.resume_id == resume_id)
+                    )
+                    assert list(event_types) == ["RESUME_DELETION_REQUESTED"]
                 assert stored_resume is None
                 assert not Path(storage.file_path(object_key)).exists()
             finally:
                 storage.allow_delete.set()
-                await remove_test_resume(session_factory, content_hash)
+                await remove_test_resume(session_factory, content_hash, resume_id=resume_id)
 
     asyncio.run(scenario())
 
@@ -328,11 +338,15 @@ def test_failed_deletion_can_be_claimed_and_retried(
 
                 async with session_factory() as verification_session:
                     stored_resume = await verification_session.get(Resume, resume_id)
+                    event_types = await verification_session.scalars(
+                        select(OutboxEvent.event_type).where(OutboxEvent.resume_id == resume_id)
+                    )
+                    assert list(event_types) == ["RESUME_DELETION_REQUESTED"]
                 assert stored_resume is None
                 assert storage.delete_calls == 2
             finally:
                 storage.allow_delete.set()
-                await remove_test_resume(session_factory, content_hash)
+                await remove_test_resume(session_factory, content_hash, resume_id=resume_id)
 
     asyncio.run(scenario())
 
@@ -361,6 +375,6 @@ def test_deletion_is_idempotent_when_file_is_already_missing(
                     stored_resume = await verification_session.get(Resume, resume_id)
                 assert stored_resume is None
             finally:
-                await remove_test_resume(session_factory, content_hash)
+                await remove_test_resume(session_factory, content_hash, resume_id=resume_id)
 
     asyncio.run(scenario())

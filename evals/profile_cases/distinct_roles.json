@@ -1,0 +1,130 @@
+{
+  "name": "distinct_roles",
+  "evidence": [
+    {
+      "source_id": "a:experience:1",
+      "resume_id": "a",
+      "section": "experience",
+      "fields": {
+        "company": "Example Software",
+        "title": "Software Engineer I",
+        "start_date": "2022-06",
+        "end_date": "2024-05",
+        "description": "Maintained Java services for billing."
+      }
+    },
+    {
+      "source_id": "b:experience:1",
+      "resume_id": "b",
+      "section": "experience",
+      "fields": {
+        "company": "Example Software",
+        "title": "Software Engineer II",
+        "start_date": "2024-06",
+        "description": "Built JavaScript dashboards for billing."
+      }
+    },
+    {
+      "source_id": "a:skill:1",
+      "resume_id": "a",
+      "section": "skill",
+      "fields": {
+        "name": "Java"
+      }
+    },
+    {
+      "source_id": "b:skill:1",
+      "resume_id": "b",
+      "section": "skill",
+      "fields": {
+        "name": "JavaScript"
+      }
+    }
+  ],
+  "expected": {
+    "experience_claim_counts": [
+      1,
+      1
+    ],
+    "conflicts": [],
+    "review": [
+      "Keep the two roles separate even though their employer and domain match.",
+      "Keep the Java service claim under Engineer I and the JavaScript dashboard claim under Engineer II.",
+      "Keep Java and JavaScript as separate skills.",
+      "Leave the Engineer II end date and both locations null. A missing end date alone does not establish Present."
+    ]
+  },
+  "reference": {
+    "personalInfo": {
+      "fullName": null,
+      "email": null,
+      "phone": null,
+      "location": null,
+      "links": []
+    },
+    "experiences": [
+      {
+        "company": "Example Software",
+        "title": "Software Engineer I",
+        "location": null,
+        "startDate": "2022-06",
+        "endDate": "2024-05",
+        "sourceIds": [
+          "a:experience:1"
+        ],
+        "claims": [
+          {
+            "text": "Maintained Java services for billing.",
+            "skills": [
+              "Java"
+            ],
+            "sourceIds": [
+              "a:experience:1"
+            ]
+          }
+        ]
+      },
+      {
+        "company": "Example Software",
+        "title": "Software Engineer II",
+        "location": null,
+        "startDate": "2024-06",
+        "endDate": null,
+        "sourceIds": [
+          "b:experience:1"
+        ],
+        "claims": [
+          {
+            "text": "Built JavaScript dashboards for billing.",
+            "skills": [
+              "JavaScript"
+            ],
+            "sourceIds": [
+              "b:experience:1"
+            ]
+          }
+        ]
+      }
+    ],
+    "projects": [],
+    "education": [],
+    "certifications": [],
+    "skills": [
+      {
+        "name": "Java",
+        "category": "language",
+        "sourceIds": [
+          "a:skill:1"
+        ]
+      },
+      {
+        "name": "JavaScript",
+        "category": "language",
+        "sourceIds": [
+          "b:skill:1"
+        ]
+      }
+    ],
+    "conflicts": []
+  }
+}

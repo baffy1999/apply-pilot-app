@@ -1,13 +1,13 @@
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import ResumeStatus, Skill
+from models import Experience, OutboxEvent, Resume, ResumeStatus, Skill
 from models.resume_extraction import (
     Certification as CertificationExtraction,
     Education as EducationExtraction,
@@ -19,6 +19,7 @@ from models.resume_extraction import (
 from repositories.resume_repository import (
     DuplicateResumeError,
     ResumeDeletionInProgressError,
+    ResumeEvidence,
     ResumeNotFoundError,
     ResumeRepository,
 )
@@ -54,6 +55,155 @@ def test_exists_by_content_hash_returns_true_when_present() -> None:
 
     assert exists is True
     session.scalar.assert_awaited_once()
+
+
+def test_list_active_resume_ids_selects_only_active_ids() -> None:
+    session = create_session_mock()
+    ids = [uuid4(), uuid4()]
+    result = MagicMock()
+    result.all.return_value = ids
+    session.scalars.return_value = result
+    repository = ResumeRepository(session)
+
+    assert asyncio.run(repository.list_active_resume_ids()) == ids
+
+    session.scalars.assert_awaited_once()
+    query = session.scalars.await_args.args[0]
+    assert query.compare(select(Resume.id).where(Resume.status == ResumeStatus.ACTIVE))
+
+
+def test_load_profile_evidence_returns_evidence_from_two_active_resumes() -> None:
+    session = create_session_mock()
+    first_id, second_id = uuid4(), uuid4()
+    first_job = Experience(
+        id=uuid4(), company="Example Software", description="Built Angular screens."
+    )
+    second_job = Experience(
+        id=uuid4(), company="Example Software", description="Developed Java API routes."
+    )
+    first_resume = Resume(
+        id=first_id, status=ResumeStatus.ACTIVE, experiences=[first_job]
+    )
+    second_resume = Resume(
+        id=second_id, status=ResumeStatus.ACTIVE, experiences=[second_job]
+    )
+    # Return the rows in reverse to verify that evidence follows the requested order.
+    scalar_result = MagicMock()
+    scalar_result.all.return_value = [second_resume, first_resume]
+    session.scalars.return_value = scalar_result
+    repository = ResumeRepository(session)
+
+    evidence = asyncio.run(repository.load_profile_evidence([first_id, second_id]))
+
+    assert evidence == [
+        ResumeEvidence(
+            source_id=f"{first_id}:experience:{first_job.id}",
+            resume_id=first_id,
+            section="experience",
+            fields={
+                "company": "Example Software",
+                "description": "Built Angular screens.",
+            },
+        ),
+        ResumeEvidence(
+            source_id=f"{second_id}:experience:{second_job.id}",
+            resume_id=second_id,
+            section="experience",
+            fields={
+                "company": "Example Software",
+                "description": "Developed Java API routes.",
+            },
+        ),
+    ]
+    session.scalars.assert_awaited_once()
+
+
+def test_load_profile_evidence_returns_empty_list_without_querying() -> None:
+    session = create_session_mock()
+    repository = ResumeRepository(session)
+
+    evidence = asyncio.run(repository.load_profile_evidence([]))
+
+    assert evidence == []
+    session.scalars.assert_not_awaited()
+
+
+def test_load_profile_evidence_ignores_repeated_resume_ids() -> None:
+    session = create_session_mock()
+    skill = Skill(id=uuid4(), name="Python")
+    resume = Resume(id=uuid4(), status=ResumeStatus.ACTIVE, skills=[skill])
+    scalar_result = MagicMock()
+    scalar_result.all.return_value = [resume]
+    session.scalars.return_value = scalar_result
+    repository = ResumeRepository(session)
+
+    evidence = asyncio.run(repository.load_profile_evidence([resume.id, resume.id]))
+
+    assert evidence == [
+        ResumeEvidence(
+            source_id=f"{resume.id}:skill:{skill.id}",
+            resume_id=resume.id,
+            section="skill",
+            fields={"name": "Python"},
+        )
+    ]
+
+
+def test_load_profile_evidence_raises_when_one_resume_is_unavailable() -> None:
+    session = create_session_mock()
+    available = Resume(id=uuid4(), status=ResumeStatus.ACTIVE)
+    unavailable_id = uuid4()
+    scalar_result = MagicMock()
+    scalar_result.all.return_value = [available]
+    session.scalars.return_value = scalar_result
+    repository = ResumeRepository(session)
+
+    with pytest.raises(ResumeNotFoundError):
+        asyncio.run(repository.load_profile_evidence([available.id, unavailable_id]))
+
+
+def test_load_profile_evidence_gives_each_job_its_own_source_id() -> None:
+    session = create_session_mock()
+    first_job = Experience(id=uuid4(), title="Software Engineer I")
+    second_job = Experience(id=uuid4(), title="Software Engineer II")
+    resume = Resume(
+        id=uuid4(), status=ResumeStatus.ACTIVE, experiences=[first_job, second_job]
+    )
+    scalar_result = MagicMock()
+    scalar_result.all.return_value = [resume]
+    session.scalars.return_value = scalar_result
+    repository = ResumeRepository(session)
+
+    evidence = asyncio.run(repository.load_profile_evidence([resume.id]))
+
+    assert len(evidence) == 2
+    assert {item.source_id: item.fields for item in evidence} == {
+        f"{resume.id}:experience:{first_job.id}": {"title": "Software Engineer I"},
+        f"{resume.id}:experience:{second_job.id}": {"title": "Software Engineer II"},
+    }
+
+
+def test_load_profile_evidence_keeps_a_shared_skill_source_per_resume() -> None:
+    session = create_session_mock()
+    skill = Skill(id=uuid4(), name="Python")
+    first = Resume(id=uuid4(), status=ResumeStatus.ACTIVE, skills=[skill])
+    second = Resume(id=uuid4(), status=ResumeStatus.ACTIVE, skills=[skill])
+    scalar_result = MagicMock()
+    scalar_result.all.return_value = [first, second]
+    session.scalars.return_value = scalar_result
+    repository = ResumeRepository(session)
+
+    evidence = asyncio.run(repository.load_profile_evidence([first.id, second.id]))
+
+    assert evidence == [
+        ResumeEvidence(
+            source_id=f"{resume.id}:skill:{skill.id}",
+            resume_id=resume.id,
+            section="skill",
+            fields={"name": "Python"},
+        )
+        for resume in (first, second)
+    ]
 
 
 def test_duplicate_resume_during_commit_rolls_back_and_raises_duplicate() -> None:
@@ -124,7 +274,7 @@ def test_duplicate_skills_in_extraction_are_attached_once() -> None:
         )
     )
 
-    saved_resume = session.add.call_args.args[0]
+    saved_resume = session.add.call_args_list[0].args[0]
     assert [skill.name for skill in saved_resume.skills] == ["Python"]
     session.execute.assert_awaited_once()
     session.scalars.assert_awaited_once()
@@ -146,7 +296,7 @@ def test_whitespace_skills_are_trimmed_and_blanks_are_ignored() -> None:
         )
     )
 
-    saved_resume = session.add.call_args.args[0]
+    saved_resume = session.add.call_args_list[0].args[0]
     assert [skill.name for skill in saved_resume.skills] == ["Python", "SQL"]
 
 
@@ -166,7 +316,7 @@ def test_skills_are_attached_in_extraction_order() -> None:
         )
     )
 
-    saved_resume = session.add.call_args.args[0]
+    saved_resume = session.add.call_args_list[0].args[0]
     assert [skill.name for skill in saved_resume.skills] == ["Python", "SQLAlchemy"]
 
 
@@ -184,7 +334,7 @@ def test_empty_skills_do_not_query_or_insert(skills) -> None:
         )
     )
 
-    saved_resume = session.add.call_args.args[0]
+    saved_resume = session.add.call_args_list[0].args[0]
     assert saved_resume.skills == []
     session.execute.assert_not_awaited()
     session.scalars.assert_not_awaited()
@@ -207,7 +357,7 @@ def test_existing_skill_object_is_reused() -> None:
         )
     )
 
-    saved_resume = session.add.call_args.args[0]
+    saved_resume = session.add.call_args_list[0].args[0]
     assert saved_resume.skills == [existing_skill]
     assert saved_resume.skills[0] is existing_skill
 
@@ -259,7 +409,12 @@ def test_create_builds_complete_resume_graph_and_commits_once() -> None:
         )
     )
 
-    saved_resume = session.add.call_args.args[0]
+    saved_resume = session.add.call_args_list[0].args[0]
+    outbox_event = session.add.call_args_list[1].args[0]
+    assert isinstance(outbox_event, OutboxEvent)
+    assert outbox_event.resume_id == saved_resume.id
+    assert outbox_event.event_type == "RESUME_CREATED"
+    assert outbox_event.processed_at is None
     assert saved_resume.user_info.name == "Ada Lovelace"
     assert saved_resume.experiences[0].company == "Example Company"
     assert saved_resume.projects[0].name == "Apply Pilot"
@@ -283,7 +438,7 @@ def test_create_skips_missing_extraction_sections() -> None:
         )
     )
 
-    saved_resume = session.add.call_args.args[0]
+    saved_resume = session.add.call_args_list[0].args[0]
     assert saved_resume.user_info is None
     assert saved_resume.experiences == []
     assert saved_resume.projects == []
@@ -313,59 +468,67 @@ def test_create_rolls_back_when_commit_fails() -> None:
     session.rollback.assert_awaited_once_with()
 
 
-def test_claim_for_deletion_commits_and_returns_file_target() -> None:
+@pytest.mark.parametrize("status", [ResumeStatus.ACTIVE, ResumeStatus.DELETE_FAILED])
+def test_claim_for_deletion_commits_and_returns_file_target(status: ResumeStatus) -> None:
     session = create_session_mock()
     resume_id = uuid4()
-    result = MagicMock()
-    result.one_or_none.return_value = SimpleNamespace(
+    resume = Resume(
         id=resume_id,
         file_url="/tmp/resume.pdf",
+        status=status,
+        deletion_attempts=1,
     )
-    session.execute.return_value = result
+    session.scalar.return_value = resume
     repository = ResumeRepository(session)
 
     target = asyncio.run(repository.claim_for_deletion(resume_id))
 
     assert target.resume_id == resume_id
     assert target.file_url == "/tmp/resume.pdf"
-    statement = session.execute.await_args.args[0]
-    assert statement.compile().params["status_1"] == [
-        ResumeStatus.ACTIVE,
-        ResumeStatus.DELETE_FAILED,
-    ]
+    assert resume.status == ResumeStatus.DELETING
+    assert resume.deletion_attempts == 2
+    assert resume.last_deletion_attempt_at is not None
+    statement = session.scalar.await_args.args[0]
+    assert statement.compare(
+        select(Resume).where(Resume.id == resume_id).with_for_update()
+    )
+    if status == ResumeStatus.ACTIVE:
+        session.add.assert_called_once()
+        event = session.add.call_args.args[0]
+        assert isinstance(event, OutboxEvent)
+        assert event.resume_id == resume_id
+        assert event.event_type == "RESUME_DELETION_REQUESTED"
+        assert event.processed_at is None
+    else:
+        session.add.assert_not_called()
     session.commit.assert_awaited_once_with()
     session.rollback.assert_not_awaited()
 
 
 def test_claim_for_deletion_rolls_back_when_resume_is_missing() -> None:
     session = create_session_mock()
-    update_result = MagicMock()
-    update_result.one_or_none.return_value = None
-    session.execute.return_value = update_result
+    session.scalar.return_value = None
     repository = ResumeRepository(session)
 
     with pytest.raises(ResumeNotFoundError):
         asyncio.run(repository.claim_for_deletion(uuid4()))
 
-    session.execute.assert_awaited_once()
     session.scalar.assert_awaited_once()
+    session.add.assert_not_called()
     session.commit.assert_not_awaited()
     session.rollback.assert_awaited_once_with()
 
 
 def test_claim_for_deletion_rejects_resume_already_being_deleted() -> None:
     session = create_session_mock()
-    update_result = MagicMock()
-    update_result.one_or_none.return_value = None
-    session.execute.return_value = update_result
-    session.scalar.return_value = ResumeStatus.DELETING
+    session.scalar.return_value = Resume(status=ResumeStatus.DELETING)
     repository = ResumeRepository(session)
 
     with pytest.raises(ResumeDeletionInProgressError):
         asyncio.run(repository.claim_for_deletion(uuid4()))
 
-    session.execute.assert_awaited_once()
     session.scalar.assert_awaited_once()
+    session.add.assert_not_called()
     session.commit.assert_not_awaited()
     session.rollback.assert_awaited_once_with()
 
